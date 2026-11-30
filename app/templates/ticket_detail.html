@@ -1,10 +1,147 @@
-{% extends 'base.html' %}{% block content %}
-<h2>#{{ t.id }} {{ t.title }}</h2>
-<p><b>Status:</b> {{ t.status }} | <b>Priority:</b> {{ t.priority }} | <b>Raised by:</b> {{ t.creator.username }}</p>
-<p>{{ t.description }}</p>
-{% if next_status %}<form method='post' action='/tickets/{{ t.id }}/status'><button>Move to {{ next_status }}</button></form>{% endif %}
-<h3>Attachments</h3>
-<ul>{% for a, link in files %}<li><a href='{{ link }}' target='_blank'>{{ a.filename }}</a></li>{% else %}<li>None</li>{% endfor %}</ul>
-<form method='post' action='/tickets/{{ t.id }}/attachments' enctype='multipart/form-data'>
-  <input type='file' name='file' required> <button>Upload</button>
-</form>{% endblock %}
+{% extends 'base.html' %}
+{% from '_macros.html' import status_badge, priority_badge, sla_badge, when, avatar %}
+{% block title %}#{{ t.id }} {{ t.title }}{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <a class="link-muted" href="/tickets">&larr; All tickets</a>
+    <h1><span class="muted mono">#{{ t.id }}</span> {{ t.title }}</h1>
+    <div class="badges">{{ status_badge(t.status) }} {{ priority_badge(t.priority) }} <span class="chip">{{ t.category }}</span> {{ sla_badge(t) }}</div>
+  </div>
+  <div class="head-actions">
+    {% if next_status %}
+    <form method="post" action="/tickets/{{ t.id }}/status">
+      <button class="btn btn-primary">Move to {{ next_status }} &rarr;</button>
+    </form>
+    {% endif %}
+    {% if t.status in ['Resolved', 'Closed'] %}
+    <form method="post" action="/tickets/{{ t.id }}/reopen">
+      <button class="btn btn-ghost">Reopen</button>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+<ol class="progress" aria-label="Ticket progress">
+  {% set reached = statuses.index(t.status) %}
+  {% for s in statuses %}
+  <li class="{{ 'done' if loop.index0 < reached else ('current' if loop.index0 == reached) }}">{{ s }}</li>
+  {% endfor %}
+</ol>
+
+<div class="detail-grid">
+  <div class="detail-main">
+    <section class="panel">
+      <h2>Description</h2>
+      <p class="prewrap">{{ t.description }}</p>
+    </section>
+
+    {% if t.status in ['Resolved', 'Closed'] %}
+    <section class="panel rate-panel">
+      {% if t.rating %}
+        <h2>Satisfaction</h2>
+        <p class="stars-static" aria-label="Rated {{ t.rating }} out of 5">
+          {% for i in range(1, 6) %}<span class="{{ 'on' if i <= t.rating }}">&#9733;</span>{% endfor %}
+          <span class="muted">{{ t.rating }}/5</span>
+        </p>
+      {% else %}
+        <h2>How was the support?</h2>
+        <form method="post" action="/tickets/{{ t.id }}/rate" class="stars">
+          {% for i in range(5, 0, -1) %}
+          <input type="radio" id="star{{ i }}" name="rating" value="{{ i }}" required><label for="star{{ i }}" title="{{ i }} star{{ 's' if i > 1 }}">&#9733;</label>
+          {% endfor %}
+          <button class="btn btn-sm">Submit rating</button>
+        </form>
+      {% endif %}
+    </section>
+    {% endif %}
+
+    <section class="panel" id="activity">
+      <h2>Activity</h2>
+      <ul class="timeline">
+        {% for c in t.comments %}
+        <li class="{{ 'event' if c.kind == 'event' else 'comment' }}">
+          {% if c.kind == 'event' %}
+            <span class="tl-dot"></span>
+            <span><b>{{ c.author.username }}</b> {{ c.body }}</span>
+            <span class="muted small">{{ when(c.created_at) }}</span>
+          {% else %}
+            {{ avatar(c.author) }}
+            <div class="bubble">
+              <div class="bubble-head"><b>{{ c.author.username }}</b> <span class="muted small">{{ when(c.created_at) }}</span></div>
+              <p class="prewrap">{{ c.body }}</p>
+            </div>
+          {% endif %}
+        </li>
+        {% else %}
+        <li class="muted">No activity yet.</li>
+        {% endfor %}
+      </ul>
+      <form method="post" action="/tickets/{{ t.id }}/comments" class="form comment-form">
+        <label for="body">Add a comment</label>
+        <div class="quick" aria-label="Quick replies">
+          <button type="button" class="chip-btn" data-reply="Thanks for reporting this. We are looking into it now.">Looking into it</button>
+          <button type="button" class="chip-btn" data-reply="Could you share a screenshot of the error and the time it happened?">Ask for screenshot</button>
+          <button type="button" class="chip-btn" data-reply="Please restart the device and tell us if the problem continues.">Try a restart</button>
+          <button type="button" class="chip-btn" data-reply="This should now be fixed. Please confirm and we will close the ticket.">Fixed, please confirm</button>
+        </div>
+        <textarea id="body" name="body" rows="3" maxlength="2000" placeholder="Write an update or ask for details" required></textarea>
+        <div class="form-actions"><button class="btn btn-primary">Post comment</button></div>
+      </form>
+    </section>
+  </div>
+
+  <aside class="detail-side">
+    <section class="panel">
+      <h2>Details</h2>
+      <ul class="meta">
+        <li><b>Status:</b> {{ t.status }}</li>
+        <li><b>Priority:</b> {{ t.priority }}</li>
+        <li><b>Raised by:</b> {{ t.creator.username }}</li>
+        <li><b>Created:</b> {{ when(t.created_at) }}</li>
+        <li><b>Last updated:</b> {{ when(t.updated_at) }}</li>
+      </ul>
+      <form method="post" action="/tickets/{{ t.id }}/assign" class="form assign-form">
+        <label for="assignee_id">Assignee</label>
+        <select id="assignee_id" name="assignee_id">
+          <option value="">Unassigned</option>
+          {% for u in users %}<option value="{{ u.id }}" {{ 'selected' if t.assignee and t.assignee.id == u.id }}>{{ u.username }}{{ ' (me)' if u.id == user.id }}</option>{% endfor %}
+        </select>
+        <label for="category">Category</label>
+        <select id="category" name="category">
+          {% for c in categories %}<option {{ 'selected' if t.category == c }}>{{ c }}</option>{% endfor %}
+        </select>
+        <button class="btn btn-sm">Save</button>
+      </form>
+    </section>
+
+    <section class="panel">
+      <h2>Attachments</h2>
+      <ul class="files">
+        {% for a, link in files %}
+        <li><a href="{{ link }}" target="_blank" rel="noopener">{{ a.filename }}</a>
+            <span class="muted small">{{ a.uploaded_at.strftime('%d %b %Y') }}</span></li>
+        {% else %}
+        <li class="muted">No files attached.</li>
+        {% endfor %}
+      </ul>
+      <form method="post" action="/tickets/{{ t.id }}/attachments" enctype="multipart/form-data" class="upload">
+        <input type="file" name="file" accept=".png,.jpg,.jpeg,.pdf,.txt,.log" required aria-label="Choose file">
+        <button class="btn btn-sm">Upload</button>
+      </form>
+      <p class="hint">Download links expire after 5 minutes.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Similar tickets</h2>
+      <ul class="similar">
+        {% for s in similar %}
+        <li><a href="/tickets/{{ s.id }}"><span class="muted mono">#{{ s.id }}</span> {{ s.title }}</a> {{ status_badge(s.status) }}</li>
+        {% else %}
+        <li class="muted">No similar tickets found.</li>
+        {% endfor %}
+      </ul>
+    </section>
+  </aside>
+</div>
+{% endblock %}

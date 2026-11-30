@@ -1,0 +1,43 @@
+{% macro status_badge(s) -%}
+<span class="badge status-{{ s|lower|replace(' ', '-') }}">{{ s }}</span>
+{%- endmacro %}
+
+{% macro priority_badge(p) -%}
+<span class="badge prio-{{ p|lower }}">{{ p }}</span>
+{%- endmacro %}
+
+{% macro sla_badge(t) -%}
+{% set s = sla(t) %}<span class="sla sla-{{ s.state }}" title="Resolution target by priority">{{ s.label }}</span>
+{%- endmacro %}
+
+{% macro when(dt) -%}
+<time datetime="{{ dt.isoformat() }}">{{ dt.strftime('%d %b %Y, %H:%M') }} UTC</time>
+{%- endmacro %}
+
+{% macro avatar(u, cls='') -%}
+<span class="avatar {{ cls }}" title="{{ u.username }}">{{ u.username[:1]|upper }}</span>
+{%- endmacro %}
+
+{% macro ticket_table(tickets) %}
+<div class="table-wrap">
+<table class="table">
+  <thead><tr><th>#</th><th>Ticket</th><th>Priority</th><th>Status</th><th>SLA</th><th>Assignee</th><th>Created</th></tr></thead>
+  <tbody>
+  {% for t in tickets %}
+    <tr>
+      <td class="muted mono">#{{ t.id }}</td>
+      <td>
+        <a class="row-link" href="/tickets/{{ t.id }}">{{ t.title }}</a>
+        <div class="sub"><span class="chip">{{ t.category }}</span> by {{ t.creator.username }}</div>
+      </td>
+      <td>{{ priority_badge(t.priority) }}</td>
+      <td>{{ status_badge(t.status) }}</td>
+      <td>{{ sla_badge(t) }}</td>
+      <td>{% if t.assignee %}<span class="who">{{ avatar(t.assignee) }} {{ t.assignee.username }}</span>{% else %}<span class="muted">Unassigned</span>{% endif %}</td>
+      <td class="muted nowrap">{{ t.created_at.strftime('%d %b, %H:%M') }}</td>
+    </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endmacro %}

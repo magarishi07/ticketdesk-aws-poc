@@ -1,31 +1,41 @@
+import csv
+import io
 import logging
 import os
+import re
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
-from sqlalchemy import func, text
+from sqlalchemy import func, or_, text
 from sqlalchemy.orm import Session
 from starlette.middleware.sessions import SessionMiddleware
 
 import storage
 from config import settings
 from db import Base, SessionLocal, engine, get_db
-from models import Attachment, Ticket, User, hash_password, verify_password
+from models import Attachment, Comment, Ticket, TicketMeta, User, hash_password, verify_password
 
 logging.basicConfig(level=logging.INFO, format='%(asctime)s %(levelname)s %(name)s %(message)s')
 log = logging.getLogger('ticketdesk')
 
 STATUSES = ['Open', 'In Progress', 'Resolved', 'Closed']
+ACTIVE = ['Open', 'In Progress']
 NEXT_STATUS = {'Open': 'In Progress', 'In Progress': 'Resolved', 'Resolved': 'Closed'}
+PRIORITIES = ['Low', 'Medium', 'High']
+CATEGORIES = ['General', 'Hardware', 'Software', 'Network', 'Access', 'Email']
+SLA_HOURS = {'High': 4, 'Medium': 24, 'Low': 72}  # target time to resolve, by priority
+MAX_COMMENT = 2000
+USERNAME_RE = re.compile(r'^[A-Za-z0-9._-]{3,50}$')
+STOPWORDS = {'with', 'from', 'that', 'this', 'have', 'after', 'when', 'into', 'every', 'shows', 'keeps', 'cannot'}
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    Base.metadata.create_all(bind=engine)  # creates tables if missing
+    Base.metadata.create_all(bind=engine)  # creates tables if missing (also the new ones on RDS)
     with SessionLocal() as db:
         if settings.admin_password and not db.query(User).filter_by(username='admin').first():
             db.add(User(username='admin', password_hash=hash_password(settings.admin_password), role='admin'))
@@ -44,6 +54,27 @@ if not settings.s3_bucket:  # local mode: serve uploaded files from disk
     app.mount('/files', StaticFiles(directory='uploads'), name='files')
 
 
+# ---------- helpers ----------
+
+def sla(ticket: Ticket) -> dict:
+    """Resolution target from priority. Active tickets count down; resolved ones show met or missed."""
+    due = ticket.created_at + timedelta(hours=SLA_HOURS.get(ticket.priority, 24))
+    if ticket.status not in ACTIVE:
+        done = ticket.resolved_at or ticket.updated_at
+        return {'state': 'met', 'label': 'SLA met'} if done <= due else {'state': 'missed', 'label': 'SLA missed'}
+    left = due - datetime.utcnow()
+    mins = int(abs(left.total_seconds()) // 60)
+    span = f'{mins // 60}h {mins % 60}m' if mins >= 60 else f'{mins}m'
+    if left.total_seconds() < 0:
+        return {'state': 'breached', 'label': f'Overdue {span}'}
+    total = SLA_HOURS.get(ticket.priority, 24) * 3600
+    state = 'soon' if left.total_seconds() < total * 0.25 else 'ok'
+    return {'state': state, 'label': f'Due in {span}'}
+
+
+templates.env.globals['sla'] = sla
+
+
 def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     uid = request.session.get('user_id')
     user = db.get(User, uid) if uid else None
@@ -59,6 +90,17 @@ def get_ticket(db: Session, ticket_id: int) -> Ticket:
     return ticket
 
 
+def ensure_meta(db: Session, ticket: Ticket) -> TicketMeta:
+    if not ticket.meta:
+        ticket.meta = TicketMeta(ticket_id=ticket.id, category='General')
+        db.flush()
+    return ticket.meta
+
+
+def touch(ticket: Ticket):
+    ticket.updated_at = datetime.utcnow()
+
+
 def save_attachment(db: Session, ticket: Ticket, file: UploadFile):
     data = file.file.read()
     if len(data) > settings.max_upload_mb * 1024 * 1024:
@@ -68,6 +110,45 @@ def save_attachment(db: Session, ticket: Ticket, file: UploadFile):
     db.commit()
     log.info('Attachment %s saved for ticket %s', key, ticket.id)
 
+
+def add_event(db: Session, ticket: Ticket, user: User, body: str):
+    """Record an automatic activity entry (created, status changed, assigned, file attached)."""
+    db.add(Comment(ticket_id=ticket.id, user_id=user.id, kind='event', body=body))
+
+
+def filtered_tickets(db: Session, user: User, status=None, priority=None, category=None, q=None, mine=False):
+    query = db.query(Ticket).outerjoin(TicketMeta).order_by(Ticket.created_at.desc())
+    if status:
+        query = query.filter(Ticket.status == status)
+    if priority:
+        query = query.filter(Ticket.priority == priority)
+    if category:
+        if category == 'General':
+            query = query.filter(or_(TicketMeta.category == 'General', TicketMeta.ticket_id.is_(None)))
+        else:
+            query = query.filter(TicketMeta.category == category)
+    if mine:
+        query = query.filter(TicketMeta.assignee_id == user.id)
+    if q:
+        like = f'%{q}%'
+        query = query.filter(or_(Ticket.title.ilike(like), Ticket.description.ilike(like)))
+    return query.all()
+
+
+def similar_tickets(db: Session, ticket: Ticket, limit: int = 3):
+    words = [w for w in re.findall(r'[a-z0-9]{4,}', ticket.title.lower()) if w not in STOPWORDS][:5]
+    if not words:
+        return []
+    cond = or_(*[Ticket.title.ilike(f'%{w}%') for w in words])
+    return db.query(Ticket).filter(cond, Ticket.id != ticket.id).order_by(Ticket.created_at.desc()).limit(limit).all()
+
+
+def require_admin(user: User):
+    if user.role != 'admin':
+        raise HTTPException(status_code=403, detail='Only an admin can do this')
+
+
+# ---------- auth ----------
 
 @app.get('/health')
 def health(db: Session = Depends(get_db)):
@@ -99,40 +180,87 @@ def logout(request: Request):
     return RedirectResponse('/login', status_code=303)
 
 
+# ---------- dashboard ----------
+
 @app.get('/')
 def dashboard(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
     counts = dict(db.query(Ticket.status, func.count(Ticket.id)).group_by(Ticket.status).all())
-    recent = db.query(Ticket).order_by(Ticket.created_at.desc()).limit(5).all()
-    return templates.TemplateResponse(request, 'dashboard.html',
-                                      {'user': user, 'counts': counts, 'recent': recent, 'statuses': STATUSES})
+    prio_counts = dict(db.query(Ticket.priority, func.count(Ticket.id))
+                       .filter(Ticket.status.in_(ACTIVE)).group_by(Ticket.priority).all())
+    active = db.query(Ticket).filter(Ticket.status.in_(ACTIVE)).all()
+    breached = [t for t in active if sla(t)['state'] == 'breached']
+    open_high = sum(1 for t in active if t.priority == 'High')
+    mine = db.query(func.count(TicketMeta.ticket_id)).select_from(TicketMeta).join(Ticket).filter(
+        TicketMeta.assignee_id == user.id, Ticket.status.in_(ACTIVE)).scalar()
+    avg_rating = db.query(func.avg(TicketMeta.rating)).scalar()
+    rated = db.query(func.count(TicketMeta.rating)).scalar()
+    recent = db.query(Ticket).order_by(Ticket.created_at.desc()).limit(6).all()
+    return templates.TemplateResponse(request, 'dashboard.html', {
+        'user': user, 'counts': counts, 'total': sum(counts.values()), 'prio_counts': prio_counts,
+        'priorities': PRIORITIES, 'statuses': STATUSES, 'breached': len(breached), 'open_high': open_high,
+        'mine': mine, 'avg_rating': round(float(avg_rating), 1) if avg_rating else None, 'rated': rated,
+        'recent': recent})
 
+
+# ---------- tickets ----------
 
 @app.get('/tickets')
-def list_tickets(request: Request, status: str | None = None,
+def list_tickets(request: Request, status: str | None = None, priority: str | None = None,
+                 category: str | None = None, q: str | None = None, mine: int = 0,
                  user: User = Depends(current_user), db: Session = Depends(get_db)):
-    q = db.query(Ticket).order_by(Ticket.created_at.desc())
-    if status:
-        q = q.filter(Ticket.status == status)
-    return templates.TemplateResponse(request, 'tickets.html',
-                                      {'user': user, 'tickets': q.all(), 'status': status, 'statuses': STATUSES})
+    q = (q or '').strip()
+    tickets = filtered_tickets(db, user, status, priority, category, q, bool(mine))
+    return templates.TemplateResponse(request, 'tickets.html', {
+        'user': user, 'tickets': tickets, 'status': status, 'priority': priority, 'category': category,
+        'q': q, 'mine': mine, 'statuses': STATUSES, 'priorities': PRIORITIES, 'categories': CATEGORIES})
+
+
+@app.get('/tickets/export.csv')
+def export_tickets(status: str | None = None, priority: str | None = None, category: str | None = None,
+                   q: str | None = None, mine: int = 0,
+                   user: User = Depends(current_user), db: Session = Depends(get_db)):
+    def cell(value) -> str:
+        value = '' if value is None else str(value)
+        return "'" + value if value[:1] in ('=', '+', '-', '@') else value  # stop spreadsheet formulas
+
+    out = io.StringIO()
+    writer = csv.writer(out)
+    writer.writerow(['id', 'title', 'priority', 'status', 'category', 'assignee', 'raised_by', 'created_utc', 'sla'])
+    for t in filtered_tickets(db, user, status, priority, category, (q or '').strip(), bool(mine)):
+        writer.writerow([t.id, cell(t.title), t.priority, t.status, t.category,
+                         t.assignee.username if t.assignee else '', t.creator.username,
+                         t.created_at.strftime('%Y-%m-%d %H:%M'), sla(t)['label']])
+    log.info('CSV export by %s', user.username)
+    return Response(out.getvalue(), media_type='text/csv',
+                    headers={'Content-Disposition': 'attachment; filename="tickets.csv"'})
 
 
 @app.get('/tickets/new')
 def new_ticket_page(request: Request, user: User = Depends(current_user)):
-    return templates.TemplateResponse(request, 'new_ticket.html', {'user': user})
+    return templates.TemplateResponse(request, 'new_ticket.html', {
+        'user': user, 'priorities': PRIORITIES, 'categories': CATEGORIES, 'sla_hours': SLA_HOURS})
 
 
 @app.post('/tickets')
 def create_ticket(title: str = Form(...), description: str = Form(...), priority: str = Form('Medium'),
-                  file: UploadFile | None = File(None),
+                  category: str = Form('General'), file: UploadFile | None = File(None),
                   user: User = Depends(current_user), db: Session = Depends(get_db)):
-    ticket = Ticket(title=title, description=description, priority=priority, created_by=user.id)
+    if priority not in PRIORITIES:
+        priority = 'Medium'
+    if category not in CATEGORIES:
+        category = 'General'
+    ticket = Ticket(title=title.strip(), description=description.strip(), priority=priority, created_by=user.id)
     db.add(ticket)
     db.commit()
     db.refresh(ticket)
+    db.add(TicketMeta(ticket_id=ticket.id, category=category))
+    add_event(db, ticket, user, f'created the ticket ({category}, {priority} priority)')
+    db.commit()
     log.info('Ticket %s created by %s', ticket.id, user.username)
     if file and file.filename:
         save_attachment(db, ticket, file)
+        add_event(db, ticket, user, f'attached {file.filename}')
+        db.commit()
     return RedirectResponse(f'/tickets/{ticket.id}', status_code=303)
 
 
@@ -141,9 +269,10 @@ def ticket_detail(ticket_id: int, request: Request,
                   user: User = Depends(current_user), db: Session = Depends(get_db)):
     ticket = get_ticket(db, ticket_id)
     files = [(a, storage.url(a.storage_key)) for a in ticket.attachments]
-    return templates.TemplateResponse(request, 'ticket_detail.html',
-                                      {'user': user, 't': ticket, 'files': files,
-                                       'next_status': NEXT_STATUS.get(ticket.status)})
+    return templates.TemplateResponse(request, 'ticket_detail.html', {
+        'user': user, 't': ticket, 'files': files, 'statuses': STATUSES,
+        'next_status': NEXT_STATUS.get(ticket.status), 'users': db.query(User).order_by(User.username).all(),
+        'similar': similar_tickets(db, ticket), 'categories': CATEGORIES})
 
 
 @app.post('/tickets/{ticket_id}/status')
@@ -153,8 +282,60 @@ def advance_status(ticket_id: int, user: User = Depends(current_user), db: Sessi
     if not nxt:
         raise HTTPException(status_code=400, detail='Ticket is already closed')
     log.info('Ticket %s: %s -> %s by %s', ticket.id, ticket.status, nxt, user.username)
+    add_event(db, ticket, user, f'changed status from {ticket.status} to {nxt}')
+    if nxt == 'Resolved':
+        ensure_meta(db, ticket).resolved_at = datetime.utcnow()
     ticket.status = nxt
-    ticket.updated_at = datetime.utcnow()
+    touch(ticket)
+    db.commit()
+    return RedirectResponse(f'/tickets/{ticket.id}', status_code=303)
+
+
+@app.post('/tickets/{ticket_id}/reopen')
+def reopen(ticket_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    ticket = get_ticket(db, ticket_id)
+    if ticket.status in ACTIVE:
+        raise HTTPException(status_code=400, detail='Ticket is not resolved or closed')
+    add_event(db, ticket, user, f'reopened the ticket (was {ticket.status})')
+    meta = ensure_meta(db, ticket)
+    meta.resolved_at = None
+    meta.rating = None
+    ticket.status = 'Open'
+    touch(ticket)
+    db.commit()
+    log.info('Ticket %s reopened by %s', ticket.id, user.username)
+    return RedirectResponse(f'/tickets/{ticket.id}', status_code=303)
+
+
+@app.post('/tickets/{ticket_id}/assign')
+def assign(ticket_id: int, assignee_id: str = Form(''), category: str = Form(''),
+           user: User = Depends(current_user), db: Session = Depends(get_db)):
+    ticket = get_ticket(db, ticket_id)
+    meta = ensure_meta(db, ticket)
+    if category and category in CATEGORIES and category != meta.category:
+        add_event(db, ticket, user, f'changed category from {meta.category} to {category}')
+        meta.category = category
+    new_id = int(assignee_id) if assignee_id.isdigit() else None
+    if new_id != meta.assignee_id:
+        target = db.get(User, new_id) if new_id else None
+        if new_id and not target:
+            raise HTTPException(status_code=400, detail='Unknown user')
+        meta.assignee_id = new_id
+        add_event(db, ticket, user, f'assigned the ticket to {target.username}' if target else 'unassigned the ticket')
+    touch(ticket)
+    db.commit()
+    return RedirectResponse(f'/tickets/{ticket.id}', status_code=303)
+
+
+@app.post('/tickets/{ticket_id}/rate')
+def rate(ticket_id: int, rating: int = Form(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    ticket = get_ticket(db, ticket_id)
+    if ticket.status in ACTIVE:
+        raise HTTPException(status_code=400, detail='Only a resolved or closed ticket can be rated')
+    if not 1 <= rating <= 5:
+        raise HTTPException(status_code=400, detail='Rating must be 1 to 5')
+    ensure_meta(db, ticket).rating = rating
+    add_event(db, ticket, user, f'rated the support {rating}/5')
     db.commit()
     return RedirectResponse(f'/tickets/{ticket.id}', status_code=303)
 
@@ -162,5 +343,60 @@ def advance_status(ticket_id: int, user: User = Depends(current_user), db: Sessi
 @app.post('/tickets/{ticket_id}/attachments')
 def add_attachment(ticket_id: int, file: UploadFile = File(...),
                    user: User = Depends(current_user), db: Session = Depends(get_db)):
-    save_attachment(db, get_ticket(db, ticket_id), file)
+    ticket = get_ticket(db, ticket_id)
+    save_attachment(db, ticket, file)
+    add_event(db, ticket, user, f'attached {file.filename}')
+    touch(ticket)
+    db.commit()
     return RedirectResponse(f'/tickets/{ticket_id}', status_code=303)
+
+
+@app.post('/tickets/{ticket_id}/comments')
+def add_comment(ticket_id: int, body: str = Form(...),
+                user: User = Depends(current_user), db: Session = Depends(get_db)):
+    ticket = get_ticket(db, ticket_id)
+    body = body.strip()
+    if not body:
+        raise HTTPException(status_code=400, detail='Comment is empty')
+    if len(body) > MAX_COMMENT:
+        raise HTTPException(status_code=400, detail=f'Comment longer than {MAX_COMMENT} characters')
+    db.add(Comment(ticket_id=ticket.id, user_id=user.id, kind='comment', body=body))
+    touch(ticket)
+    db.commit()
+    log.info('Comment added to ticket %s by %s', ticket.id, user.username)
+    return RedirectResponse(f'/tickets/{ticket.id}#activity', status_code=303)
+
+
+# ---------- team ----------
+
+@app.get('/team')
+def team(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    users = db.query(User).order_by(User.username).all()
+    load = dict(db.query(TicketMeta.assignee_id, func.count(TicketMeta.ticket_id)).select_from(TicketMeta).join(Ticket)
+                .filter(Ticket.status.in_(ACTIVE)).group_by(TicketMeta.assignee_id).all())
+    return templates.TemplateResponse(request, 'team.html',
+                                      {'user': user, 'users': users, 'load': load, 'error': None})
+
+
+@app.post('/team')
+def add_member(request: Request, username: str = Form(...), password: str = Form(...), role: str = Form('agent'),
+               user: User = Depends(current_user), db: Session = Depends(get_db)):
+    require_admin(user)
+    username = username.strip()
+    error = None
+    if not USERNAME_RE.match(username):
+        error = 'Username must be 3-50 letters, numbers, dots, dashes or underscores'
+    elif len(password) < 8:
+        error = 'Password must be at least 8 characters'
+    elif db.query(User).filter_by(username=username).first():
+        error = 'That username already exists'
+    if error:
+        users = db.query(User).order_by(User.username).all()
+        return templates.TemplateResponse(request, 'team.html',
+                                          {'user': user, 'users': users, 'load': {}, 'error': error},
+                                          status_code=400)
+    db.add(User(username=username, password_hash=hash_password(password),
+                role='admin' if role == 'admin' else 'agent'))
+    db.commit()
+    log.info('User %s added by %s', username, user.username)
+    return RedirectResponse('/team', status_code=303)
