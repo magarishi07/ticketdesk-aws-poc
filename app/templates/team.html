@@ -1,0 +1,50 @@
+{% extends 'base.html' %}
+{% from '_macros.html' import avatar %}
+{% block title %}Team{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">People</p>
+    <h1>Support <span class="grad">team</span></h1>
+    <p class="muted">{{ users|length }} member{{ '' if users|length == 1 else 's' }} · open workload per person</p>
+  </div>
+</div>
+
+<div class="form-grid">
+  <section class="panel">
+    <div class="team-list">
+      {% for u in users %}
+      {% set n = load.get(u.id, 0) %}
+      <div class="member">
+        {{ avatar(u, 'avatar-lg') }}
+        <div class="member-info">
+          <b>{{ u.username }}</b>{% if u.id == user.id %} <span class="muted small">(you)</span>{% endif %}
+          <div class="muted small">{{ u.role|capitalize }}</div>
+        </div>
+        <div class="load" title="Open tickets assigned">
+          <span class="load-value">{{ n }}</span><span class="muted small">open</span>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <aside class="panel">
+    <h2>Add a team member</h2>
+    {% if user.role == 'admin' %}
+      {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+      <form method="post" action="/team" class="form">
+        <label for="username">Username</label>
+        <input id="username" name="username" required minlength="3" maxlength="50" pattern="[A-Za-z0-9._\-]+">
+        <label for="password">Temporary password</label>
+        <input id="password" name="password" type="password" required minlength="8" autocomplete="new-password">
+        <label for="role">Role</label>
+        <select id="role" name="role"><option value="agent">Agent</option><option value="admin">Admin</option></select>
+        <div class="form-actions"><button class="btn btn-primary">Add member</button></div>
+      </form>
+    {% else %}
+      <p class="muted">Only an admin can add team members.</p>
+    {% endif %}
+  </aside>
+</div>
+{% endblock %}

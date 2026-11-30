@@ -1,8 +1,28 @@
-{% extends 'base.html' %}{% block content %}
-<h2>Login</h2>
-{% if error %}<p class='error'>{{ error }}</p>{% endif %}
-<form method='post' action='/login'>
-  <p><input name='username' placeholder='Username' required></p>
-  <p><input name='password' type='password' placeholder='Password' required></p>
-  <button>Login</button>
-</form>{% endblock %}
+{% extends 'base.html' %}
+{% block title %}Log in{% endblock %}
+{% block bare %}
+<div class="login-page">
+  <section class="login-hero">
+    <div class="brand"><span class="brand-mark">TD</span><span>Ticket<span class="grad">Desk</span></span></div>
+    <h1>IT support,<br><span class="grad">without the chaos.</span></h1>
+    <p class="muted">Raise tickets, attach evidence and track every fix from Open to Closed, on secure AWS infrastructure.</p>
+    <ul class="hero-points">
+      <li><span class="dot dot-open"></span>Every upload checked automatically</li>
+      <li><span class="dot dot-resolved"></span>Full activity history on each ticket</li>
+      <li><span class="dot dot-in-progress"></span>Protected by HTTPS and a web firewall</li>
+    </ul>
+  </section>
+  <section class="login-card">
+    <h2>Log in</h2>
+    <p class="muted small">Use your TicketDesk account.</p>
+    {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+    <form method="post" action="/login" class="form">
+      <label for="username">Username</label>
+      <input id="username" name="username" autocomplete="username" required autofocus>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button class="btn btn-primary btn-block">Log in &rarr;</button>
+    </form>
+  </section>
+</div>
+{% endblock %}

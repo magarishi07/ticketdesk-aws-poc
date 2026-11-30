@@ -1,6 +1,106 @@
-{% extends 'base.html' %}{% block content %}
-<h2>Dashboard</h2>
-{% for s in statuses %}<div class='card'><div>{{ s }}</div><h1>{{ counts.get(s, 0) }}</h1></div>{% endfor %}
-<h3>Recent tickets</h3>
-<ul>{% for t in recent %}<li><a href='/tickets/{{ t.id }}'>#{{ t.id }} {{ t.title }}</a> ({{ t.status }})</li>{% else %}<li>No tickets yet</li>{% endfor %}</ul>
+{% extends 'base.html' %}
+{% from '_macros.html' import ticket_table %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <p class="eyebrow">Support overview</p>
+    <h1>Welcome back, <span class="grad">{{ user.username }}</span></h1>
+    <p class="muted">{{ total }} ticket{{ '' if total == 1 else 's' }} tracked · {{ counts.get('Open', 0) + counts.get('In Progress', 0) }} need attention</p>
+  </div>
+  <a class="btn btn-primary" href="/tickets/new">+ New ticket</a>
+</div>
+
+<section class="stats">
+  {% for s in statuses %}
+  {% set n = counts.get(s, 0) %}
+  {% set slug = s|lower|replace(' ', '-') %}
+  <a class="stat stat-{{ slug }}" href="/tickets?status={{ s }}">
+    <span class="stat-label"><span class="dot dot-{{ slug }}"></span>{{ s }}</span>
+    <span class="stat-value">{{ n }}</span>
+    <span class="meter"><span style="width: {{ (100 * n / total)|round|int if total else 0 }}%"></span></span>
+    <span class="stat-foot">{{ (100 * n / total)|round|int if total else 0 }}% of all tickets</span>
+  </a>
+  {% endfor %}
+</section>
+
+<section class="kpis">
+  <div class="kpi {{ 'kpi-alert' if breached }}">
+    <span class="kpi-label">SLA breached</span>
+    <span class="kpi-value">{{ breached }}</span>
+    <span class="muted small">active tickets past their target</span>
+  </div>
+  <a class="kpi" href="/tickets?mine=1">
+    <span class="kpi-label">Assigned to you</span>
+    <span class="kpi-value">{{ mine }}</span>
+    <span class="muted small">open or in progress</span>
+  </a>
+  <div class="kpi">
+    <span class="kpi-label">Satisfaction</span>
+    <span class="kpi-value">{% if avg_rating %}{{ avg_rating }}<span class="kpi-unit">/5</span>{% else %}&ndash;{% endif %}</span>
+    <span class="muted small">{{ rated }} rating{{ '' if rated == 1 else 's' }}</span>
+  </div>
+</section>
+
+{% if open_high %}
+<a class="alert alert-warn" href="/tickets?priority=High">
+  <span class="alert-icon">!</span>
+  <span><b>{{ open_high }} high-priority ticket{{ '' if open_high == 1 else 's' }}</b> still open or in progress</span>
+  <span class="alert-cta">Review &rarr;</span>
+</a>
+{% endif %}
+
+<div class="dash-grid">
+  <section class="panel">
+    <div class="panel-head"><h2>Status mix</h2></div>
+    {% set o = counts.get('Open', 0) %}{% set ip = counts.get('In Progress', 0) %}
+    {% set r = counts.get('Resolved', 0) %}{% set c = counts.get('Closed', 0) %}
+    {% set t = total if total else 1 %}
+    {% set a1 = 100 * o / t %}{% set a2 = a1 + 100 * ip / t %}{% set a3 = a2 + 100 * r / t %}
+    <div class="ring-wrap">
+      <div class="ring" style="--a1: {{ a1|round(1) }}%; --a2: {{ a2|round(1) }}%; --a3: {{ a3|round(1) }}%; {{ '--empty: 1;' if not total }}">
+        <div class="ring-center">
+          <span class="ring-value">{{ total }}</span>
+          <span class="muted small">tickets</span>
+        </div>
+      </div>
+      <ul class="legend">
+        {% for s in statuses %}
+        <li><span class="dot dot-{{ s|lower|replace(' ', '-') }}"></span>{{ s }} <b>{{ counts.get(s, 0) }}</b></li>
+        {% endfor %}
+      </ul>
+    </div>
+  </section>
+
+  <section class="panel">
+    <div class="panel-head"><h2>Active by priority</h2></div>
+    {% set pmax = (prio_counts.values()|max) if prio_counts else 0 %}
+    <ul class="bars">
+      {% for p in priorities|reverse %}
+      {% set n = prio_counts.get(p, 0) %}
+      <li>
+        <span class="bar-label">{{ p }}</span>
+        <span class="bar"><span class="bar-fill prio-fill-{{ p|lower }}" style="width: {{ (100 * n / pmax)|round|int if pmax else 0 }}%"></span></span>
+        <b class="bar-value">{{ n }}</b>
+      </li>
+      {% endfor %}
+    </ul>
+    <a class="link small" href="/tickets?priority=High">See high-priority tickets &rarr;</a>
+  </section>
+</div>
+
+<section class="panel">
+  <div class="panel-head">
+    <h2>Recent tickets</h2>
+    <a class="link" href="/tickets">View all &rarr;</a>
+  </div>
+  {% if recent %}
+    {{ ticket_table(recent) }}
+  {% else %}
+    <div class="empty">
+      <p>No tickets yet.</p>
+      <a class="btn btn-primary" href="/tickets/new">Raise the first ticket</a>
+    </div>
+  {% endif %}
+</section>
 {% endblock %}

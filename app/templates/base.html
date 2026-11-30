@@ -1,8 +1,66 @@
 <!doctype html>
-<html><head><meta charset='utf-8'><title>TicketDesk</title>
-<link rel='stylesheet' href='/static/style.css'>
-</head><body>
-{% if user %}<nav><b>TicketDesk</b> <a href='/'>Dashboard</a><a href='/tickets'>Tickets</a>
-<a href='/tickets/new'>New ticket</a><a href='/logout'>Logout ({{ user.username }})</a></nav><hr>{% endif %}
-{% block content %}{% endblock %}
-</body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}TicketDesk{% endblock %} · TicketDesk</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="bg-grid" aria-hidden="true"></div>
+<div class="bg-glow" aria-hidden="true"></div>
+{% if user %}
+{% set path = request.url.path %}
+<div class="shell">
+  <aside class="sidebar">
+    <a class="brand" href="/">
+      <span class="brand-mark">TD</span>
+      <span>Ticket<span class="grad">Desk</span></span>
+    </a>
+    <nav class="side-nav">
+      <a href="/" class="{{ 'active' if path == '/' }}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 13h8V3H3zm0 8h8v-6H3zm10 0h8V11h-8zm0-18v6h8V3z"/></svg>
+        Dashboard
+      </a>
+      <a href="/tickets" class="{{ 'active' if path.startswith('/tickets') and path != '/tickets/new' }}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v4a2 2 0 0 0 0 4v4H4v-4a2 2 0 0 0 0-4zm5 2v2m0 3v2m0 3v1" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        Tickets
+      </a>
+      <a href="/team" class="{{ 'active' if path == '/team' }}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M2.5 20c.8-3.6 3.4-5.5 6.5-5.5s5.7 1.9 6.5 5.5M16 4.8a3.5 3.5 0 0 1 0 6.4M18 14.8c1.8.7 3 2.4 3.5 5.2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        Team
+      </a>
+      <a href="/tickets/new" class="{{ 'active' if path == '/tickets/new' }}">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>
+        New ticket
+      </a>
+    </nav>
+    <div class="side-foot">
+      <div class="sys-status"><span class="pulse"></span> Hosted on AWS</div>
+      <div class="muted small">Region ap-south-1 (Mumbai)</div>
+    </div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <form class="global-search" method="get" action="/tickets" role="search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-3.5-3.5" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <input type="search" name="q" placeholder="Search tickets…" aria-label="Search tickets" data-search>
+        <kbd>/</kbd>
+      </form>
+      <div class="topbar-right">
+        <span class="user-chip"><span class="avatar">{{ user.username[:1]|upper }}</span>{{ user.username }}</span>
+        <a class="btn btn-ghost btn-sm" href="/logout">Log out</a>
+      </div>
+    </header>
+    <main class="content">
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</div>
+<script src="/static/app.js" defer></script>
+{% else %}
+{% block bare %}{% endblock %}
+{% endif %}
+</body>
+</html>
