@@ -30,6 +30,7 @@ CATEGORIES = ['General', 'Hardware', 'Software', 'Network', 'Access', 'Email']
 SLA_HOURS = {'High': 4, 'Medium': 24, 'Low': 72}  # target time to resolve, by priority
 MAX_COMMENT = 2000
 USERNAME_RE = re.compile(r'^[A-Za-z0-9._-]{3,50}$')
+ROLES = ['requester', 'agent', 'admin']  # requester = employee who raises tickets
 STOPWORDS = {'with', 'from', 'that', 'this', 'have', 'after', 'when', 'into', 'every', 'shows', 'keeps', 'cannot'}
 
 
@@ -117,7 +118,7 @@ def add_event(db: Session, ticket: Ticket, user: User, body: str):
 
 
 def filtered_tickets(db: Session, user: User, status=None, priority=None, category=None, q=None, mine=False):
-    query = db.query(Ticket).outerjoin(TicketMeta).order_by(Ticket.created_at.desc())
+    query = visible(db, user).outerjoin(TicketMeta).order_by(Ticket.created_at.desc())
     if status:
         query = query.filter(Ticket.status == status)
     if priority:
@@ -135,17 +136,54 @@ def filtered_tickets(db: Session, user: User, status=None, priority=None, catego
     return query.all()
 
 
-def similar_tickets(db: Session, ticket: Ticket, limit: int = 3):
+def similar_tickets(db: Session, user: User, ticket: Ticket, limit: int = 3):
     words = [w for w in re.findall(r'[a-z0-9]{4,}', ticket.title.lower()) if w not in STOPWORDS][:5]
     if not words:
         return []
     cond = or_(*[Ticket.title.ilike(f'%{w}%') for w in words])
-    return db.query(Ticket).filter(cond, Ticket.id != ticket.id).order_by(Ticket.created_at.desc()).limit(limit).all()
+    return (visible(db, user).filter(cond, Ticket.id != ticket.id)
+            .order_by(Ticket.created_at.desc()).limit(limit).all())
 
 
 def require_admin(user: User):
     if user.role != 'admin':
         raise HTTPException(status_code=403, detail='Only an admin can do this')
+
+
+def is_staff(user: User) -> bool:
+    """Support agents and admins work on every ticket; requesters only see their own."""
+    return user.role in ('agent', 'admin')
+
+
+def require_staff(user: User):
+    if not is_staff(user):
+        raise HTTPException(status_code=403, detail='Only support agents and admins can do this')
+
+
+def visible(db: Session, user: User):
+    """Tickets this user may see."""
+    query = db.query(Ticket)
+    return query if is_staff(user) else query.filter(Ticket.created_by == user.id)
+
+
+def get_visible_ticket(db: Session, user: User, ticket_id: int) -> Ticket:
+    ticket = get_ticket(db, ticket_id)
+    if not is_staff(user) and ticket.created_by != user.id:
+        raise HTTPException(status_code=404, detail='Ticket not found')  # do not reveal other people's tickets
+    return ticket
+
+
+def validate_new_user(db: Session, username: str, password: str) -> str | None:
+    if not USERNAME_RE.match(username):
+        return 'Username must be 3-50 letters, numbers, dots, dashes or underscores'
+    if len(password) < 8:
+        return 'Password must be at least 8 characters'
+    if db.query(User).filter_by(username=username).first():
+        return 'That username already exists'
+    return None
+
+
+templates.env.globals['is_staff'] = is_staff
 
 
 # ---------- auth ----------
@@ -180,21 +218,51 @@ def logout(request: Request):
     return RedirectResponse('/login', status_code=303)
 
 
+@app.get('/signup')
+def signup_page(request: Request):
+    return templates.TemplateResponse(request, 'signup.html', {'error': None})
+
+
+@app.post('/signup')
+def signup(request: Request, username: str = Form(...), password: str = Form(...), confirm: str = Form(...),
+           db: Session = Depends(get_db)):
+    """Employees create their own account. New accounts are always requesters."""
+    username = username.strip()
+    error = 'Passwords do not match' if password != confirm else validate_new_user(db, username, password)
+    if error:
+        return templates.TemplateResponse(request, 'signup.html', {'error': error, 'username': username},
+                                          status_code=400)
+    user = User(username=username, password_hash=hash_password(password), role='requester')
+    db.add(user)
+    db.commit()
+    request.session['user_id'] = user.id
+    log.info('Requester %s signed up', username)
+    return RedirectResponse('/', status_code=303)
+
+
 # ---------- dashboard ----------
 
 @app.get('/')
 def dashboard(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    counts = dict(db.query(Ticket.status, func.count(Ticket.id)).group_by(Ticket.status).all())
-    prio_counts = dict(db.query(Ticket.priority, func.count(Ticket.id))
+    own = None if is_staff(user) else user.id  # requesters see figures for their own tickets only
+
+    def scoped(query):
+        return query.filter(Ticket.created_by == own) if own else query
+
+    counts = dict(scoped(db.query(Ticket.status, func.count(Ticket.id))).group_by(Ticket.status).all())
+    prio_counts = dict(scoped(db.query(Ticket.priority, func.count(Ticket.id)))
                        .filter(Ticket.status.in_(ACTIVE)).group_by(Ticket.priority).all())
-    active = db.query(Ticket).filter(Ticket.status.in_(ACTIVE)).all()
+    active = scoped(db.query(Ticket)).filter(Ticket.status.in_(ACTIVE)).all()
     breached = [t for t in active if sla(t)['state'] == 'breached']
     open_high = sum(1 for t in active if t.priority == 'High')
-    mine = db.query(func.count(TicketMeta.ticket_id)).select_from(TicketMeta).join(Ticket).filter(
-        TicketMeta.assignee_id == user.id, Ticket.status.in_(ACTIVE)).scalar()
-    avg_rating = db.query(func.avg(TicketMeta.rating)).scalar()
-    rated = db.query(func.count(TicketMeta.rating)).scalar()
-    recent = db.query(Ticket).order_by(Ticket.created_at.desc()).limit(6).all()
+    if own:
+        mine = len(active)  # requester: their own open tickets
+    else:
+        mine = db.query(func.count(TicketMeta.ticket_id)).select_from(TicketMeta).join(Ticket).filter(
+            TicketMeta.assignee_id == user.id, Ticket.status.in_(ACTIVE)).scalar()
+    avg_rating = scoped(db.query(func.avg(TicketMeta.rating)).select_from(TicketMeta).join(Ticket)).scalar()
+    rated = scoped(db.query(func.count(TicketMeta.rating)).select_from(TicketMeta).join(Ticket)).scalar()
+    recent = scoped(db.query(Ticket)).order_by(Ticket.created_at.desc()).limit(6).all()
     return templates.TemplateResponse(request, 'dashboard.html', {
         'user': user, 'counts': counts, 'total': sum(counts.values()), 'prio_counts': prio_counts,
         'priorities': PRIORITIES, 'statuses': STATUSES, 'breached': len(breached), 'open_high': open_high,
@@ -219,6 +287,8 @@ def list_tickets(request: Request, status: str | None = None, priority: str | No
 def export_tickets(status: str | None = None, priority: str | None = None, category: str | None = None,
                    q: str | None = None, mine: int = 0,
                    user: User = Depends(current_user), db: Session = Depends(get_db)):
+    require_staff(user)
+
     def cell(value) -> str:
         value = '' if value is None else str(value)
         return "'" + value if value[:1] in ('=', '+', '-', '@') else value  # stop spreadsheet formulas
@@ -267,16 +337,18 @@ def create_ticket(title: str = Form(...), description: str = Form(...), priority
 @app.get('/tickets/{ticket_id}')
 def ticket_detail(ticket_id: int, request: Request,
                   user: User = Depends(current_user), db: Session = Depends(get_db)):
-    ticket = get_ticket(db, ticket_id)
+    ticket = get_visible_ticket(db, user, ticket_id)
     files = [(a, storage.url(a.storage_key)) for a in ticket.attachments]
     return templates.TemplateResponse(request, 'ticket_detail.html', {
         'user': user, 't': ticket, 'files': files, 'statuses': STATUSES,
-        'next_status': NEXT_STATUS.get(ticket.status), 'users': db.query(User).order_by(User.username).all(),
-        'similar': similar_tickets(db, ticket), 'categories': CATEGORIES})
+        'next_status': NEXT_STATUS.get(ticket.status),
+        'users': db.query(User).filter(User.role.in_(['agent', 'admin'])).order_by(User.username).all(),
+        'similar': similar_tickets(db, user, ticket), 'categories': CATEGORIES})
 
 
 @app.post('/tickets/{ticket_id}/status')
 def advance_status(ticket_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    require_staff(user)
     ticket = get_ticket(db, ticket_id)
     nxt = NEXT_STATUS.get(ticket.status)
     if not nxt:
@@ -293,7 +365,7 @@ def advance_status(ticket_id: int, user: User = Depends(current_user), db: Sessi
 
 @app.post('/tickets/{ticket_id}/reopen')
 def reopen(ticket_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    ticket = get_ticket(db, ticket_id)
+    ticket = get_visible_ticket(db, user, ticket_id)  # the requester can reopen their own ticket
     if ticket.status in ACTIVE:
         raise HTTPException(status_code=400, detail='Ticket is not resolved or closed')
     add_event(db, ticket, user, f'reopened the ticket (was {ticket.status})')
@@ -310,6 +382,7 @@ def reopen(ticket_id: int, user: User = Depends(current_user), db: Session = Dep
 @app.post('/tickets/{ticket_id}/assign')
 def assign(ticket_id: int, assignee_id: str = Form(''), category: str = Form(''),
            user: User = Depends(current_user), db: Session = Depends(get_db)):
+    require_staff(user)
     ticket = get_ticket(db, ticket_id)
     meta = ensure_meta(db, ticket)
     if category and category in CATEGORIES and category != meta.category:
@@ -318,8 +391,8 @@ def assign(ticket_id: int, assignee_id: str = Form(''), category: str = Form('')
     new_id = int(assignee_id) if assignee_id.isdigit() else None
     if new_id != meta.assignee_id:
         target = db.get(User, new_id) if new_id else None
-        if new_id and not target:
-            raise HTTPException(status_code=400, detail='Unknown user')
+        if new_id and (not target or not is_staff(target)):
+            raise HTTPException(status_code=400, detail='Tickets can only be assigned to agents or admins')
         meta.assignee_id = new_id
         add_event(db, ticket, user, f'assigned the ticket to {target.username}' if target else 'unassigned the ticket')
     touch(ticket)
@@ -329,7 +402,9 @@ def assign(ticket_id: int, assignee_id: str = Form(''), category: str = Form('')
 
 @app.post('/tickets/{ticket_id}/rate')
 def rate(ticket_id: int, rating: int = Form(...), user: User = Depends(current_user), db: Session = Depends(get_db)):
-    ticket = get_ticket(db, ticket_id)
+    ticket = get_visible_ticket(db, user, ticket_id)
+    if ticket.created_by != user.id:
+        raise HTTPException(status_code=403, detail='Only the person who raised the ticket can rate it')
     if ticket.status in ACTIVE:
         raise HTTPException(status_code=400, detail='Only a resolved or closed ticket can be rated')
     if not 1 <= rating <= 5:
@@ -343,7 +418,7 @@ def rate(ticket_id: int, rating: int = Form(...), user: User = Depends(current_u
 @app.post('/tickets/{ticket_id}/attachments')
 def add_attachment(ticket_id: int, file: UploadFile = File(...),
                    user: User = Depends(current_user), db: Session = Depends(get_db)):
-    ticket = get_ticket(db, ticket_id)
+    ticket = get_visible_ticket(db, user, ticket_id)
     save_attachment(db, ticket, file)
     add_event(db, ticket, user, f'attached {file.filename}')
     touch(ticket)
@@ -354,7 +429,7 @@ def add_attachment(ticket_id: int, file: UploadFile = File(...),
 @app.post('/tickets/{ticket_id}/comments')
 def add_comment(ticket_id: int, body: str = Form(...),
                 user: User = Depends(current_user), db: Session = Depends(get_db)):
-    ticket = get_ticket(db, ticket_id)
+    ticket = get_visible_ticket(db, user, ticket_id)
     body = body.strip()
     if not body:
         raise HTTPException(status_code=400, detail='Comment is empty')
@@ -371,6 +446,7 @@ def add_comment(ticket_id: int, body: str = Form(...),
 
 @app.get('/team')
 def team(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    require_staff(user)
     users = db.query(User).order_by(User.username).all()
     load = dict(db.query(TicketMeta.assignee_id, func.count(TicketMeta.ticket_id)).select_from(TicketMeta).join(Ticket)
                 .filter(Ticket.status.in_(ACTIVE)).group_by(TicketMeta.assignee_id).all())
@@ -383,20 +459,14 @@ def add_member(request: Request, username: str = Form(...), password: str = Form
                user: User = Depends(current_user), db: Session = Depends(get_db)):
     require_admin(user)
     username = username.strip()
-    error = None
-    if not USERNAME_RE.match(username):
-        error = 'Username must be 3-50 letters, numbers, dots, dashes or underscores'
-    elif len(password) < 8:
-        error = 'Password must be at least 8 characters'
-    elif db.query(User).filter_by(username=username).first():
-        error = 'That username already exists'
+    error = validate_new_user(db, username, password)
     if error:
         users = db.query(User).order_by(User.username).all()
         return templates.TemplateResponse(request, 'team.html',
                                           {'user': user, 'users': users, 'load': {}, 'error': error},
                                           status_code=400)
     db.add(User(username=username, password_hash=hash_password(password),
-                role='admin' if role == 'admin' else 'agent'))
+                role=role if role in ROLES else 'agent'))
     db.commit()
     log.info('User %s added by %s', username, user.username)
     return RedirectResponse('/team', status_code=303)

@@ -5,8 +5,8 @@
 <div class="page-head">
   <div>
     <p class="eyebrow">People</p>
-    <h1>Support <span class="grad">team</span></h1>
-    <p class="muted">{{ users|length }} member{{ '' if users|length == 1 else 's' }} · open workload per person</p>
+    <h1>Team and <span class="grad">users</span></h1>
+    <p class="muted">{{ users|length }} member{{ '' if users|length == 1 else 's' }} · role and open workload per person</p>
   </div>
 </div>
 
@@ -19,7 +19,7 @@
         {{ avatar(u, 'avatar-lg') }}
         <div class="member-info">
           <b>{{ u.username }}</b>{% if u.id == user.id %} <span class="muted small">(you)</span>{% endif %}
-          <div class="muted small">{{ u.role|capitalize }}</div>
+          <div><span class="role-tag role-{{ u.role }}">{{ 'Support agent' if u.role == 'agent' else u.role|capitalize }}</span></div>
         </div>
         <div class="load" title="Open tickets assigned">
           <span class="load-value">{{ n }}</span><span class="muted small">open</span>
@@ -39,7 +39,7 @@
         <label for="password">Temporary password</label>
         <input id="password" name="password" type="password" required minlength="8" autocomplete="new-password">
         <label for="role">Role</label>
-        <select id="role" name="role"><option value="agent">Agent</option><option value="admin">Admin</option></select>
+        <select id="role" name="role"><option value="agent">Support agent</option><option value="requester">Requester (employee)</option><option value="admin">Admin</option></select>
         <div class="form-actions"><button class="btn btn-primary">Add member</button></div>
       </form>
     {% else %}

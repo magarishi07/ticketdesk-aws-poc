@@ -4,9 +4,9 @@
 {% block content %}
 <div class="page-head">
   <div>
-    <p class="eyebrow">Support overview</p>
+    <p class="eyebrow">{{ 'Support overview' if is_staff(user) else 'My tickets' }}</p>
     <h1>Welcome back, <span class="grad">{{ user.username }}</span></h1>
-    <p class="muted">{{ total }} ticket{{ '' if total == 1 else 's' }} tracked · {{ counts.get('Open', 0) + counts.get('In Progress', 0) }} need attention</p>
+    <p class="muted">{{ total }} ticket{{ '' if total == 1 else 's' }} {{ 'tracked' if is_staff(user) else 'raised by you' }} · {{ counts.get('Open', 0) + counts.get('In Progress', 0) }} need attention</p>
   </div>
   <a class="btn btn-primary" href="/tickets/new">+ New ticket</a>
 </div>
@@ -30,11 +30,19 @@
     <span class="kpi-value">{{ breached }}</span>
     <span class="muted small">active tickets past their target</span>
   </div>
+  {% if is_staff(user) %}
   <a class="kpi" href="/tickets?mine=1">
     <span class="kpi-label">Assigned to you</span>
     <span class="kpi-value">{{ mine }}</span>
     <span class="muted small">open or in progress</span>
   </a>
+  {% else %}
+  <a class="kpi" href="/tickets">
+    <span class="kpi-label">Your open tickets</span>
+    <span class="kpi-value">{{ mine }}</span>
+    <span class="muted small">waiting for or with support</span>
+  </a>
+  {% endif %}
   <div class="kpi">
     <span class="kpi-label">Satisfaction</span>
     <span class="kpi-value">{% if avg_rating %}{{ avg_rating }}<span class="kpi-unit">/5</span>{% else %}&ndash;{% endif %}</span>

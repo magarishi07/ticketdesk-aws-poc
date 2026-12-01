@@ -151,3 +151,71 @@ def test_sla_states():
 def test_dashboard_widgets(logged_in):
     page = logged_in.get('/').text
     assert 'SLA breached' in page and 'Status mix' in page and 'Active by priority' in page
+
+
+# ---------- roles: requester, agent, admin ----------
+
+def signup(name):
+    c = TestClient(main.app)
+    c.__enter__()
+    r = c.post('/signup', data={'username': name, 'password': 'requester1', 'confirm': 'requester1'},
+               follow_redirects=False)
+    assert r.status_code == 303
+    return c
+
+
+def test_signup_creates_requester():
+    name = 'emp' + uuid.uuid4().hex[:6]
+    c = signup(name)
+    page = c.get('/').text
+    assert 'My tickets' in page and 'Requester' in page and 'href="/team"' not in page
+    with main.SessionLocal() as db:
+        assert db.query(main.User).filter_by(username=name).one().role == 'requester'
+    bad = TestClient(main.app).post('/signup', data={'username': 'x' + name, 'password': 'requester1',
+                                                     'confirm': 'different1'})
+    assert bad.status_code == 400 and 'Passwords do not match' in bad.text
+
+
+def test_requester_sees_only_own_tickets(logged_in):
+    tag = uuid.uuid4().hex[:8]
+    admin_path = new_ticket(logged_in, f'Admin only {tag}')
+    emp = signup('emp' + uuid.uuid4().hex[:6])
+    own_path = new_ticket(emp, f'My laptop {tag}')
+    page = emp.get('/tickets', params={'q': tag}).text
+    assert f'My laptop {tag}' in page and f'Admin only {tag}' not in page
+    assert emp.get(admin_path).status_code == 404
+    assert emp.post(f'{admin_path}/comments', data={'body': 'hi'}).status_code == 404
+    assert f'My laptop {tag}' in logged_in.get('/tickets', params={'q': tag}).text  # staff see everything
+    assert emp.post(f'{own_path}/comments', data={'body': 'Any update?'}, follow_redirects=False).status_code == 303
+
+
+def test_requester_cannot_do_staff_actions(logged_in):
+    emp = signup('emp' + uuid.uuid4().hex[:6])
+    path = new_ticket(emp, 'Printer offline')
+    assert emp.post(f'{path}/status').status_code == 403
+    assert emp.post(f'{path}/assign', data={'assignee_id': ''}).status_code == 403
+    assert emp.get('/tickets/export.csv').status_code == 403
+    assert emp.get('/team').status_code == 403
+    assert emp.post('/team', data={'username': 'sneaky' + uuid.uuid4().hex[:4], 'password': 'longenough1'}
+                    ).status_code == 403
+
+
+def test_requester_rates_and_reopens_own_ticket(logged_in):
+    emp = signup('emp' + uuid.uuid4().hex[:6])
+    path = new_ticket(emp, 'Monitor flicker')
+    logged_in.post(f'{path}/status')
+    logged_in.post(f'{path}/status')  # support resolves it
+    assert logged_in.post(f'{path}/rate', data={'rating': 5}).status_code == 403  # only the requester rates
+    emp.post(f'{path}/rate', data={'rating': 5})
+    assert 'rated the support 5/5' in emp.get(path).text
+    emp.post(f'{path}/reopen')
+    assert '<b>Status:</b> Open' in emp.get(path).text
+
+
+def test_cannot_assign_to_requester(logged_in):
+    name = 'emp' + uuid.uuid4().hex[:6]
+    signup(name)
+    path = new_ticket(logged_in, 'Assign check')
+    with main.SessionLocal() as db:
+        emp_id = db.query(main.User).filter_by(username=name).one().id
+    assert logged_in.post(f'{path}/assign', data={'assignee_id': str(emp_id)}).status_code == 400
