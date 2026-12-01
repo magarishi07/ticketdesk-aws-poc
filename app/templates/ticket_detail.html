@@ -9,12 +9,12 @@
     <div class="badges">{{ status_badge(t.status) }} {{ priority_badge(t.priority) }} <span class="chip">{{ t.category }}</span> {{ sla_badge(t) }}</div>
   </div>
   <div class="head-actions">
-    {% if next_status %}
+    {% if next_status and is_staff(user) %}
     <form method="post" action="/tickets/{{ t.id }}/status">
       <button class="btn btn-primary">Move to {{ next_status }} &rarr;</button>
     </form>
     {% endif %}
-    {% if t.status in ['Resolved', 'Closed'] %}
+    {% if t.status in ['Resolved', 'Closed'] and (is_staff(user) or t.created_by == user.id) %}
     <form method="post" action="/tickets/{{ t.id }}/reopen">
       <button class="btn btn-ghost">Reopen</button>
     </form>
@@ -36,7 +36,7 @@
       <p class="prewrap">{{ t.description }}</p>
     </section>
 
-    {% if t.status in ['Resolved', 'Closed'] %}
+    {% if t.status in ['Resolved', 'Closed'] and (t.rating or t.created_by == user.id) %}
     <section class="panel rate-panel">
       {% if t.rating %}
         <h2>Satisfaction</h2>
@@ -79,12 +79,14 @@
       </ul>
       <form method="post" action="/tickets/{{ t.id }}/comments" class="form comment-form">
         <label for="body">Add a comment</label>
+        {% if is_staff(user) %}
         <div class="quick" aria-label="Quick replies">
           <button type="button" class="chip-btn" data-reply="Thanks for reporting this. We are looking into it now.">Looking into it</button>
           <button type="button" class="chip-btn" data-reply="Could you share a screenshot of the error and the time it happened?">Ask for screenshot</button>
           <button type="button" class="chip-btn" data-reply="Please restart the device and tell us if the problem continues.">Try a restart</button>
           <button type="button" class="chip-btn" data-reply="This should now be fixed. Please confirm and we will close the ticket.">Fixed, please confirm</button>
         </div>
+        {% endif %}
         <textarea id="body" name="body" rows="3" maxlength="2000" placeholder="Write an update or ask for details" required></textarea>
         <div class="form-actions"><button class="btn btn-primary">Post comment</button></div>
       </form>
@@ -101,6 +103,7 @@
         <li><b>Created:</b> {{ when(t.created_at) }}</li>
         <li><b>Last updated:</b> {{ when(t.updated_at) }}</li>
       </ul>
+      {% if is_staff(user) %}
       <form method="post" action="/tickets/{{ t.id }}/assign" class="form assign-form">
         <label for="assignee_id">Assignee</label>
         <select id="assignee_id" name="assignee_id">
@@ -113,6 +116,9 @@
         </select>
         <button class="btn btn-sm">Save</button>
       </form>
+      {% else %}
+      <ul class="meta"><li><b>Assigned to:</b> {{ t.assignee.username if t.assignee else 'Waiting for support' }}</li></ul>
+      {% endif %}
     </section>
 
     <section class="panel">

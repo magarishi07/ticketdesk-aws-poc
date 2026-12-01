@@ -346,3 +346,11 @@ input[type=file]::file-selector-button { font: inherit; font-weight: 600; color:
 .form .radio.prio-low { color: var(--c-low); }
 .form .radio input { align-self: flex-start; }
 .form .radio:has(input:checked) { box-shadow: 0 0 0 2px currentColor, 0 0 22px rgba(255, 255, 255, .06); }
+
+/* Roles */
+.role-tag { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 6px; font-size: 11.5px; font-weight: 700; letter-spacing: .02em; border: 1px solid; }
+.member .role-tag { margin-left: 0; margin-top: 2px; }
+.role-admin { color: #f9a8d4; background: rgba(244, 114, 182, .12); border-color: rgba(244, 114, 182, .35); }
+.role-agent { color: #67e8f9; background: rgba(34, 211, 238, .1); border-color: rgba(34, 211, 238, .35); }
+.role-requester { color: #c4b5fd; background: rgba(139, 92, 246, .12); border-color: rgba(139, 92, 246, .35); }
+.switch { margin-top: 16px; text-align: center; }

@@ -1,0 +1,31 @@
+{% extends 'base.html' %}
+{% block title %}Create account{% endblock %}
+{% block bare %}
+<div class="login-page">
+  <section class="login-hero">
+    <div class="brand"><span class="brand-mark">TD</span><span>Ticket<span class="grad">Desk</span></span></div>
+    <h1>Need IT help?<br><span class="grad">Raise it in a minute.</span></h1>
+    <p class="muted">Create your account to raise tickets, attach screenshots and follow every update until it is fixed.</p>
+    <ul class="hero-points">
+      <li><span class="dot dot-open"></span>See the status of your own tickets</li>
+      <li><span class="dot dot-resolved"></span>Talk to support in the ticket comments</li>
+      <li><span class="dot dot-in-progress"></span>Rate the support once it is resolved</li>
+    </ul>
+  </section>
+  <section class="login-card">
+    <h2>Create account</h2>
+    <p class="muted small">New accounts are for employees raising tickets. Support agents are added by an admin.</p>
+    {% if error %}<div class="alert alert-error" role="alert">{{ error }}</div>{% endif %}
+    <form method="post" action="/signup" class="form">
+      <label for="username">Username</label>
+      <input id="username" name="username" value="{{ username or '' }}" autocomplete="username" required minlength="3" maxlength="50" pattern="[A-Za-z0-9._\-]+" autofocus>
+      <label for="password">Password <span class="muted">(at least 8 characters)</span></label>
+      <input id="password" name="password" type="password" autocomplete="new-password" required minlength="8">
+      <label for="confirm">Confirm password</label>
+      <input id="confirm" name="confirm" type="password" autocomplete="new-password" required minlength="8">
+      <button class="btn btn-primary btn-block">Create account &rarr;</button>
+    </form>
+    <p class="muted small switch">Already have an account? <a href="/login">Log in</a></p>
+  </section>
+</div>
+{% endblock %}

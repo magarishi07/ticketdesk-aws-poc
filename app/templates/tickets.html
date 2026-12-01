@@ -5,13 +5,13 @@
 {% set keep = 'q=' ~ (q|urlencode) ~ '&priority=' ~ (priority or '') ~ '&category=' ~ (category or '') ~ '&mine=' ~ mine %}
 <div class="page-head">
   <div>
-    <p class="eyebrow">Queue</p>
+    <p class="eyebrow">{{ 'Queue' if is_staff(user) else 'My tickets' }}</p>
     <h1>Tickets {% if status %}({{ status }}){% endif %}</h1>
     <p class="muted">{{ tickets|length }} result{{ '' if tickets|length == 1 else 's' }}
       {%- if q %} for &ldquo;{{ q }}&rdquo;{% endif %}{% if mine %} · assigned to you{% endif %}</p>
   </div>
   <div class="head-actions">
-    <a class="btn btn-ghost" href="/tickets/export.csv?status={{ status or '' }}&{{ keep }}">Export CSV</a>
+    {% if is_staff(user) %}<a class="btn btn-ghost" href="/tickets/export.csv?status={{ status or '' }}&{{ keep }}">Export CSV</a>{% endif %}
     <a class="btn btn-primary" href="/tickets/new">+ New ticket</a>
   </div>
 </div>
@@ -34,7 +34,7 @@
     <option value="">Any category</option>
     {% for c in categories %}<option {{ 'selected' if category == c }}>{{ c }}</option>{% endfor %}
   </select>
-  <label class="toggle"><input type="checkbox" name="mine" value="1" {{ 'checked' if mine }}> Assigned to me</label>
+  {% if is_staff(user) %}<label class="toggle"><input type="checkbox" name="mine" value="1" {{ 'checked' if mine }}> Assigned to me</label>{% endif %}
   <button class="btn">Apply</button>
   {% if q or priority or category or mine %}<a class="link-muted" href="/tickets{{ '?status=' ~ status|urlencode if status }}">Clear</a>{% endif %}
 </form>
